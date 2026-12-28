@@ -11,12 +11,12 @@ const migrationsDir = new URL('../migrations/', import.meta.url);
 const migrationFiles = readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort();
 const migration = (f) => readFileSync(new URL(f, migrationsDir), 'utf8');
 
-function makeD1({ beforeLast } = {}) {
+function makeD1({ beforeReviews } = {}) {
   const db = new DatabaseSync(':memory:');
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec(schema);
-  migrationFiles.forEach((f, i) => {
-    if (i === migrationFiles.length - 1 && beforeLast) beforeLast(db);
+  migrationFiles.forEach((f) => {
+    if (f === '0002_admin_portal.sql' && beforeReviews) beforeReviews(db);
     db.exec(migration(f));
   });
   const stmt = (sql, args = []) => ({
@@ -291,7 +291,7 @@ test('reviews are rate-limited per address and cleaned', async () => {
 test('migration keeps the reviews that were already published, ticked', async () => {
   const published = { shopName: 'FADE HOUSE', reviews: [{ name: 'Old A', stars: 5, text: 'First' }, { name: '', stars: 3, text: 'Second' }] };
   const env = newEnv({
-    DB: makeD1({ beforeLast: (db) => db.prepare('INSERT INTO shop_settings (id, data, updated_at) VALUES (1, ?, ?)').run(JSON.stringify(published), 'now') })
+    DB: makeD1({ beforeReviews: (db) => db.prepare('INSERT INTO shop_settings (id, data, updated_at) VALUES (1, ?, ?)').run(JSON.stringify(published), 'now') })
   });
   const H = await login(env);
   const log = (await call(env, 'GET', '/api/manager/reviews', undefined, H)).data;

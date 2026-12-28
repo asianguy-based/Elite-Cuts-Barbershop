@@ -4,12 +4,15 @@ import { SHARED_FIELDS, STORAGE_KEY_CONFIG, pickShared, saveConfig, shopConfig }
 import { STORAGE_KEY_REVIEWS, markReviewsRead, renderAdminReviews } from './reviews.js';
 import { LoyaltyVault, STORAGE_KEY_BOOKINGS, STORAGE_KEY_LOYALTY, bookings, loyaltyDB, normalizePhone, saveBookings, saveLoyaltyDB, setBookings } from './storage.js';
 import { applyThemeVariables, renderHome, switchTab } from './ui.js';
+import { renderGiftCards } from './gifts.js';
+import { renderAdminGifts, renderWalkin } from './walkin.js';
 
-// Manager portal (?portal=admin): PIN gate, then four tabs:
-//   Appointments (queue + calendar) / Barber Roster / Customer VIP Information (wallets + loyalty CSV) /
+// Manager portal (?portal=admin): PIN gate, then five tabs:
+//   Appointments (queue + calendar) / Walk-In (js/walkin.js) / Barber Roster /
+//   Customer VIP Information (wallets, gift cards sold, loyalty CSV) /
 //   Admin (Application Settings, Client Reviews, Import/Export Barbershop Settings).
 
-const ADMIN_TABS = ['appointments', 'barbers', 'vip', 'admin'];
+const ADMIN_TABS = ['appointments', 'walkin', 'barbers', 'vip', 'admin'];
 const ADMIN_TAB_KEY = 'EC_ADMIN_TAB';
 
 export function switchAdminTab(tab) {
@@ -22,6 +25,8 @@ export function switchAdminTab(tab) {
   });
   try { sessionStorage.setItem(ADMIN_TAB_KEY, tab); } catch (err) { /* ignore */ }
   if (tab === 'appointments') renderAdminCalendar();
+  if (tab === 'walkin') renderWalkin();
+  if (tab === 'vip') { renderAdminWallets(); renderAdminGifts(); }
   if (tab === 'admin') renderAdminReviews().then(markReviewsRead);
 }
 
@@ -115,6 +120,8 @@ function fillSettingsForm() {
   document.getElementById('cfgPrepayEnabled').checked = shopConfig.prepayEnabled !== false;
   document.getElementById('cfgWalletEnabled').checked = shopConfig.walletEnabled !== false;
   document.getElementById('cfgRequireDeposit').checked = !!shopConfig.requireDeposit;
+  document.getElementById('cfgGiftEnabled').checked = shopConfig.giftEnabled === true;
+  document.getElementById('cfgGiftAmounts').value = (shopConfig.giftAmounts || [25, 50, 100]).join(', ');
   const info = apiConfigured() ? paymentsInfo : null;
   document.getElementById('cfgStripeStatus').textContent = !apiConfigured() ? '(demo mode: payment link only)'
     : !info ? ''
@@ -533,7 +540,9 @@ export async function saveWhiteLabelConfig() {
     prepayEnabled: document.getElementById('cfgPrepayEnabled').checked,
     walletEnabled: document.getElementById('cfgWalletEnabled').checked,
     requireDeposit: document.getElementById('cfgRequireDeposit').checked,
-    walletTopUps: parseTopUps(document.getElementById('cfgWalletTopUps').value)
+    walletTopUps: parseTopUps(document.getElementById('cfgWalletTopUps').value),
+    giftEnabled: document.getElementById('cfgGiftEnabled').checked,
+    giftAmounts: parseTopUps(document.getElementById('cfgGiftAmounts').value)
   };
   const apiBaseUrl = document.getElementById('cfgApiBaseUrl').value.trim();
   const apiChanged = apiBaseUrl !== (shopConfig.apiBaseUrl || '').trim();
@@ -555,6 +564,7 @@ export async function saveWhiteLabelConfig() {
   applyThemeVariables();
   renderHome();
   renderAdminBarbers();
+  if (await loadPaymentsInfo()) renderGiftCards();   // gift cards may just have been switched on or off
   alert('Settings Updated!' + note);
 }
 
