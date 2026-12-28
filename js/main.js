@@ -13,6 +13,14 @@ import {
   saveWhiteLabelConfig, selectAdminCalendarDay, shiftAdminCalendar, switchAdminTab, unlockAdmin, updateBookingStatus
 } from './admin.js';
 import { adminAddReview, deleteReview, submitClientReview, toggleReviewForm, toggleReviewShown } from './reviews.js';
+import {
+  buyGiftCard, checkGiftBalance, claimGiftCard, closeGiftResult, copyGiftCode, handleGiftReturn, openGiftCards, pickGiftAmount,
+  prefillGiftFromHash, renderGiftCards, resumeGift, shareGift
+} from './gifts.js';
+import {
+  adminReplaceGiftCode, adminVoidGift, drawPay as drawWalkinPay, lookupWalkinClient, lookupWalkinGift, pickWalkinSource, resetWalkin,
+  submitWalkin, toggleWalkinService, undoWalkin, walkinGiftChanged, walkinPhoneChanged
+} from './walkin.js';
 import { initAppUpdates } from './update.js';
 import {
   applyThemeVariables, dismissPWABanner, listenForInstallPrompt, renderHome, selectLookbookStyle,
@@ -29,6 +37,11 @@ Object.assign(window, {
   sendSMSConfirmation, submitBooking, toggleServiceSelection,
   // loyalty + VIP wallet credit
   loadWalletBalance, lookupLoyalty, topUpWallet,
+  // gift cards
+  buyGiftCard, checkGiftBalance, claimGiftCard, closeGiftResult, copyGiftCode, openGiftCards, pickGiftAmount, shareGift,
+  // walk-in counter + gift cards sold (manager portal)
+  adminReplaceGiftCode, adminVoidGift, drawWalkinPay, lookupWalkinClient, lookupWalkinGift, pickWalkinSource, resetWalkin,
+  submitWalkin, toggleWalkinService, undoWalkin, walkinGiftChanged, walkinPhoneChanged,
   // manager portal
   addNewBarberWithFolder, adminAddWalletCredit, adminResetWalletPin, clearCancelledBookings, closeAdminModal, exportLoyaltyCSV,
   exportShopSettings, importLoyaltyCSV, importShopSettings, removeBarber, resetDemoData, saveReviewsAreSamples, saveWhiteLabelConfig,
@@ -64,6 +77,7 @@ loadSharedSettings().then(result => {
 // Online payments: which options the Worker can take (Stripe test key set, options switched on).
 loadPaymentsInfo().then(() => {
   renderWalletCard();
+  renderGiftCards();
   if (!document.getElementById('view-book').classList.contains('hidden') &&
       !document.getElementById('bookStep4').classList.contains('hidden')) {
     selectPaymentMode(currentBooking.paymentMode);
@@ -96,6 +110,8 @@ function handlePaymentReturn(params) {
     alert('Thanks! Your wallet top-up went through. Enter your PIN and tap Check Balance to see it.');
   } else if (params.get('topup') === 'cancelled') {
     alert('Top-up cancelled. Nothing was charged.');
+  } else if (params.get('gift')) {
+    handleGiftReturn(params.get('gift'));
   } else {
     return false;
   }
@@ -114,6 +130,7 @@ window.addEventListener('load', () => {
     switchTab(targetTab);
   }
   if (handlePaymentReturn(params)) return;
+  if (!prefillGiftFromHash() && !params.get('gift') && !params.get('portal')) resumeGift();
 
   if (params.get('portal') === 'admin' || params.get('portal') === 'management') {
     setTimeout(() => {

@@ -1,7 +1,7 @@
 // RELEASE: bump CACHE_NAME on every deploy and say what changed in RELEASE_NOTES. Installed apps
 // show it in a popup ("UPDATE: <notes>  [OK]") and switch to the new version when OK is tapped.
-const CACHE_NAME = 'elite-cuts-h5-v1.6.1';
-const RELEASE_NOTES = 'Wallet credit is non-refundable store credit. The appointments queue now shows today only, and there are two more barbers and haircut styles to preview.';
+const CACHE_NAME = 'elite-cuts-h5-v1.7.0';
+const RELEASE_NOTES = 'Gift cards you can buy, send and add to your VIP wallet. Shops get a Walk-In tab to take credit and give stamps without a booking.';
 // Every same-origin file the app needs to boot offline. Add new css/js files here and bump CACHE_NAME.
 // Not './index.html': Cloudflare Pages 308-redirects it to './', and a cached redirect
 // cannot be replayed for a page load, which broke the installed app when offline.
@@ -20,6 +20,8 @@ const APP_SHELL = [
   './js/storage.js',
   './js/booking.js',
   './js/loyalty.js',
+  './js/gifts.js',
+  './js/walkin.js',
   './js/admin.js',
   './js/ui.js',
   './js/reviews.js',

@@ -42,9 +42,12 @@ js/api.js         Worker API wrapper (demo mode when no API URL is set)
 js/storage.js     bookings, loyalty DB, on-device LoyaltyVault
 js/booking.js     4-step booking wizard, time slots, "Next open chair" card, .ics / SMS receipts
 js/loyalty.js     VIP wallet lookup and punch card
+js/gifts.js       gift cards: buy, share, check, add to wallet
+js/walkin.js      manager portal: Walk-In counter and the list of gift cards sold
 js/admin.js       manager portal: queue, barber folders, CSV, white-label settings
 js/ui.js          theme, home + lookbook rendering, tabs, PWA install banner
 tests/e2e.mjs     Playwright regression suite (`node tests/e2e.mjs`; never touches the live API)
+tests/gifts-walkins.e2e.mjs  gift cards + walk-ins in a browser against the real worker code, with a stand-in for Stripe
 ```
 
 If you add a CSS or JS file, add it to `APP_SHELL` in `sw.js` and bump `CACHE_NAME` so installed apps pick it up.
@@ -84,6 +87,12 @@ Endpoints: `GET /api/health`, `GET /api/slots?date=&barberId=`, `POST /api/booki
 **Online payments (Stripe Checkout):** with a Stripe secret key set on the Worker, clients can pick at booking: a **deposit** (amount set by the manager), **prepay in full** (priced on the server from the published services), **VIP wallet credit** (store credit per phone number, protected by a 4-6 digit PIN that the first top-up sets), or **pay at chair**. The manager turns each option on or off and sets the deposit and the wallet top-up amounts in **Settings → Online Payments**, and can add or remove wallet credit and reset a wallet PIN in the Studio. Deposits, prepay and top-ups go through Stripe Checkout created by the Worker; the webhook marks the booking Paid or credits the wallet, once. An unpaid checkout expires after about 30 minutes and its booking is cancelled, freeing the slot. Cancelling a wallet booking puts the credit back. Card refunds are done in the Stripe dashboard.
 
 Test mode only by default: the Worker creates Checkout only with a `sk_test_`/`rk_test_` key. A live key is ignored (the app falls back to the Payment Link) unless you also set the variable `STRIPE_ALLOW_LIVE="true"`. Add a webhook in the Stripe dashboard at `<worker-url>/api/webhook/stripe` for `checkout.session.completed`, `checkout.session.async_payment_succeeded` and `checkout.session.expired`. New endpoints: `GET /api/payments` (what's switched on), `POST /api/wallet` (balance + history, needs the PIN), `POST /api/wallet/topup`, `GET /api/manager/wallets`, `POST /api/manager/wallets/:phone/adjust`, `POST /api/manager/wallets/:phone/reset-pin`. Deploy the Worker (and run the migration) **before** the front end, then press **Apply Settings** once so the new settings are published.
+
+**Gift cards (v1.7.0):** off until the manager ticks **Sell gift cards online** in **Admin → Online Payments** and presses *Apply Settings*. A client buys a card through Stripe Checkout and gets a 16-character code to pass on. Whoever holds the code can add it to their own VIP wallet (phone + PIN) or show it at the counter, where staff can spend it in parts. The code only comes into being once Stripe confirms the payment, only its hash is stored, it can be claimed once, and checks and claims are limited to 30 an hour per address. **Customer VIP → Gift Cards Sold** lets the manager give a card a new code (lost code) or void it. Refunding a buyer in Stripe does **not** void the card: do both. Cards never expire and carry no fees, by design: adding either brings in the disclosure rules of 12 CFR 1005.20 (and may bring in state unclaimed-property rules). Cards bought with a Stripe test key stop working as soon as a live key is in use.
+
+**Walk-in counter (v1.7.0):** the **Walk-In** tab in the Manager Studio records a visit with no booking: look the client up by phone, tap what they had, take it from their VIP wallet (they type their PIN) or from a gift card code, and give the loyalty stamp (100 pts, like a pay-at-chair visit). If the credit doesn't cover the total, the screen says what to collect at the till. The screen sends one id per sale, so a double tap or a retry records one sale; the same client and total within 5 minutes asks first. **Undo** puts the credit back and takes the stamp off, once.
+
+Run `npx wrangler d1 migrations apply elite-cuts --remote` (migration `0003_gift_cards_walkins.sql`, adds tables and columns only) **before** deploying this Worker, and the Worker before the front end. Endpoints: `POST /api/gifts/checkout`, `/api/gifts/order`, `/api/gifts/balance`, `/api/gifts/claim`; `GET /api/manager/gifts`, `POST /api/manager/gifts/:id/replace-code`, `POST /api/manager/gifts/:id/void`; `POST /api/manager/walkins/lookup`, `GET` and `POST /api/manager/walkins`, `POST /api/manager/walkins/:id/undo`.
 
 **Privacy note:** `GET /api/loyalty?phone=` returns points/stamps/recent visits to anyone who knows the phone number. That matches what the current app already exposes (the loyalty tab is a phone lookup), but if you need more, put the Worker behind Cloudflare Access or add an SMS check.
 

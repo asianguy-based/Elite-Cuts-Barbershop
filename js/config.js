@@ -23,6 +23,9 @@ export const DEFAULT_CONFIG = {
   prepayEnabled: true,
   walletEnabled: true,
   walletTopUps: [25, 50, 100],
+  // Gift cards are off until the shop turns them on (Admin > Online Payments).
+  giftEnabled: false,
+  giftAmounts: [25, 50, 100],
   // Client reviews shown on the home screen. While reviewsAreSamples is true the app labels them
   // "Sample reviews", so a demo never passes made-up quotes off as real ones. A shop swaps in its
   // own reviews from the manager portal and turns the label off.
@@ -64,6 +67,7 @@ export function saveConfig() {
 export const SHARED_FIELDS = [
   'shopName', 'tagline', 'phone', 'address', 'primaryColor', 'accentColor', 'depositAmount',
   'requireDeposit', 'paymentLinkUrl', 'depositEnabled', 'prepayEnabled', 'walletEnabled', 'walletTopUps',
+  'giftEnabled', 'giftAmounts',
   'reviewsAreSamples', 'reviews', 'services', 'barbers', 'lookbook', 'timeSlots'
 ];
 

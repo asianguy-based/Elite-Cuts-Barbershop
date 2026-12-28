@@ -32,11 +32,26 @@
  *   GET   /api/manager/wallets                               -> { wallets }             (X-Manager-Token)
  *   POST  /api/manager/wallets/:phone/adjust { amount, note } -> { balance }            (X-Manager-Token)
  *   POST  /api/manager/wallets/:phone/reset-pin               -> { ok }                 (X-Manager-Token)
+ *   POST  /api/gifts/checkout  { amount, recipientName, buyerName, buyerEmail, message } -> { checkoutUrl, token }
+ *   POST  /api/gifts/order     { token }                     -> { status, code?, ... }  (the buyer's private link)
+ *   POST  /api/gifts/balance   { code }                      -> { balance, amount }
+ *   POST  /api/gifts/claim     { code, phone, pin, name }    -> { added, balance }      moves a card onto a VIP wallet
+ *   GET   /api/manager/gifts                                 -> { gifts }               (X-Manager-Token)
+ *   POST  /api/manager/gifts/:id/replace-code                -> { code }  shown once    (X-Manager-Token)
+ *   POST  /api/manager/gifts/:id/void                        -> { ok, removed }         (X-Manager-Token)
+ *   POST  /api/manager/walkins/lookup { phone } | { giftCode } -> who / what is at the counter (X-Manager-Token)
+ *   GET   /api/manager/walkins?since=ISO                     -> { walkins }             (X-Manager-Token)
+ *   POST  /api/manager/walkins { requestId, total, credit, source, ... } -> { walkin }  (X-Manager-Token)
+ *   POST  /api/manager/walkins/:id/undo                      -> { walkin }              (X-Manager-Token)
  *
  * Payments (see migrations/0001_payments.sql): POST /api/bookings takes paymentMode
  *   deposit | prepay | wallet | chair. Deposit and prepay open a Stripe Checkout page (amounts are worked out
  *   here from the published shop settings, never taken from the client); wallet bookings are paid from the
- *   client's store credit on the spot. Webhooks mark bookings paid and credit wallet top-ups.
+ *   client's store credit on the spot. Webhooks mark bookings paid, credit wallet top-ups and switch on gift cards.
+ *
+ * Gift cards and walk-ins (see migrations/0003_gift_cards_walkins.sql): a gift card gets its code only once Stripe
+ *   confirms the payment. Whoever holds the code can move it onto their own wallet, or have staff charge it at the
+ *   counter. Walk-in charges and stamps are staff actions (manager login) and are recorded once per requestId.
  *
  * Secrets: MANAGER_PIN (required)
  *          STRIPE_SECRET_KEY — creates Checkout pages. TEST keys only (sk_test_/rk_test_): a live key is
@@ -67,9 +82,21 @@ const PAY_OPTIONS = ['deposit', 'prepay', 'wallet', 'chair'];
 const DEFAULT_DEPOSIT = 15;        // dollars, when the shop hasn't published its own deposit amount
 const CHECKOUT_MINUTES = 31;       // Stripe's minimum Checkout lifetime is 30 minutes; unpaid bookings free up after it
 // The wallet is in-house store credit: what a client loads can't be cashed out or refunded to a card.
-export const WALLET_TERMS = "VIP wallet credit is non-refundable store credit, good for cuts and products only. It can't be cashed out or refunded to your card.";
+const WALLET_TERMS = "VIP wallet credit is non-refundable store credit, good for cuts and products only. It can't be cashed out or refunded to your card.";
 const WALLET_MIN_TOPUP = 5, WALLET_MAX_TOPUP = 500;   // whole dollars per top-up
 const WALLET_PIN = /^\d{4,6}$/;
+// Gift cards never expire and carry no fees (not even for a replacement code), so there is nothing to disclose
+// under 12 CFR 1005.20(d)-(e). Don't add an expiry or a fee without adding the disclosures that rule asks for.
+const GIFT_TERMS = 'Never expires, no fees. Good for cuts and products at this shop only. Not refundable and not redeemable for cash, except where the law requires it. Anyone with the code can use it, so keep it safe like cash.';
+const GIFT_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';   // Crockford base32: no I, L, O or U to misread
+const GIFT_CODE = /^[0-9A-HJKMNP-TV-Z]{16}$/;                 // 80 random bits
+const GIFT_TOKEN = /^[0-9a-f]{64}$/;
+const DEFAULT_GIFT_AMOUNTS = [25, 50, 100];
+const GIFT_BUYS_PER_HOUR = 10;     // gift card checkouts per client address per hour
+const GIFT_TRIES_PER_HOUR = 30;    // codes a client address may check or claim per hour
+const GIFT_ORDER_PER_HOUR = 120;   // the "your gift card" page asks every few seconds until Stripe confirms
+const WALKIN_MAX = 2000;           // dollars per counter sale
+const WALKIN_REPEAT_MINUTES = 5;   // the same sale again inside this window asks staff to confirm
 const WALLET_PER_HOUR = 30;        // wallet balance checks / top-ups per client address per hour
 const WALLET_PIN_MAX_FAILS = 5;
 const REVIEWS_PER_HOUR = 3;        // reviews a client address may leave per hour
@@ -77,6 +104,7 @@ const MAX_REVIEWS_SHOWN = 50;      // the published settings hold at most this m
 const EMAIL_RE = /^[^\s@<>()",;:]+@[^\s@<>()",;:]+\.[A-Za-z]{2,}$/;    // wrong wallet PINs per phone before a lockout
 const PBKDF2_ITERATIONS = 100000;  // the most Workers' WebCrypto allows
 const enc = new TextEncoder();
+// Export only functions (and objects) from this file: newer Cloudflare runtimes refuse to start a Worker whose entry module exports plain text or a number.
 
 // ---------- small helpers (exported for unit tests) ----------
 export const json = (data, status = 200, headers = {}) =>
@@ -289,6 +317,14 @@ function uniqueIds(items, field) {
   return items;
 }
 
+/** 1 to 6 different whole-dollar amounts, smallest first (wallet top-ups, gift cards). */
+function dollarAmounts(v, field) {
+  if (!Array.isArray(v) || v.length < 1 || v.length > 6) fail(`${field} must have 1 to 6 amounts`);
+  const out = v.map((n, i) => num(n, `${field}[${i}]`, WALLET_MIN_TOPUP, WALLET_MAX_TOPUP, { int: true }));
+  if (new Set(out).size !== out.length) fail(`${field} must not repeat`);
+  return out.sort((a, b) => a - b);
+}
+
 const SETTINGS_FIELDS = {
   shopName: (v) => text(v, 'shopName', 60, { required: true }),
   tagline: (v) => text(v, 'tagline', 120),
@@ -303,12 +339,10 @@ const SETTINGS_FIELDS = {
   depositEnabled: (v) => bool(v, 'depositEnabled'),
   prepayEnabled: (v) => bool(v, 'prepayEnabled'),
   walletEnabled: (v) => bool(v, 'walletEnabled'),
-  walletTopUps: (v) => {
-    if (!Array.isArray(v) || v.length < 1 || v.length > 6) fail('walletTopUps must have 1 to 6 amounts');
-    const out = v.map((n, i) => num(n, `walletTopUps[${i}]`, WALLET_MIN_TOPUP, WALLET_MAX_TOPUP, { int: true }));
-    if (new Set(out).size !== out.length) fail('walletTopUps must not repeat');
-    return out.sort((a, b) => a - b);
-  },
+  walletTopUps: (v) => dollarAmounts(v, 'walletTopUps'),
+  // Gift cards are off until the manager turns them on (unlike the options above, it sells something new).
+  giftEnabled: (v) => bool(v, 'giftEnabled'),
+  giftAmounts: (v) => dollarAmounts(v, 'giftAmounts'),
   reviewsAreSamples: (v) => bool(v, 'reviewsAreSamples'),
   reviews: (v) => list(v, 'reviews', 50).map((r, i) => ({
     name: text(r.name, `reviews[${i}].name`, 60) || 'Client',
@@ -636,7 +670,7 @@ function siteUrl(req, env) {
 }
 
 /** POST /v1/checkout/sessions with an inline price. Returns { id, url } or null. */
-async function createCheckoutSession(env, { amountCents, name, description, submitMessage, refCode, metadata, successUrl, cancelUrl, idempotencyKey }) {
+async function createCheckoutSession(env, { amountCents, name, description, submitMessage, refCode, metadata, sessionMetadata, customerEmail, successUrl, cancelUrl, idempotencyKey }) {
   const { usable, key } = stripeKeyInfo(env);
   if (!usable) return null;
   const form = new URLSearchParams({
@@ -656,6 +690,9 @@ async function createCheckoutSession(env, { amountCents, name, description, subm
     form.set(`metadata[${k}]`, String(v));
     form.set(`payment_intent_data[metadata][${k}]`, String(v));
   }
+  // Kept off the payment itself, so it doesn't show up in the shop's payment lists and exports.
+  for (const [k, v] of Object.entries(sessionMetadata || {})) form.set(`metadata[${k}]`, String(v));
+  if (customerEmail) form.set('customer_email', customerEmail);
   try {
     const res = await fetch('https://api.stripe.com/v1/checkout/sessions', {
       method: 'POST',
@@ -690,8 +727,11 @@ async function paymentsInfo(env) {
       deposit: !shop || shop.depositEnabled !== false,
       prepay: stripe.usable && (!shop || shop.prepayEnabled !== false),
       wallet: walletOn,
-      walletTopUp: stripe.usable && walletOn
+      walletTopUp: stripe.usable && walletOn,
+      giftCards: giftsOnSale(shop, stripe)
     },
+    giftAmounts: giftAmountsFor(shop),
+    giftTerms: GIFT_TERMS,
     depositAmount: depositFor(shop),
     walletTopUps: (shop && shop.walletTopUps) || [25, 50, 100]
   });
@@ -1016,11 +1056,12 @@ async function sendCreditBackEmail(env, booking, refund) {
   });
 }
 
-/** Points = sum of the ledger; stamps = awards mod 11 (same 10-cut punch card as the KV version). */
+/** Points = sum of the ledger; stamps = awards (less undone walk-ins) mod 11, the same 10-cut punch card as the KV version. */
 const LOYALTY_SQL = `
   SELECT c.phone, c.name, c.phone_raw, c.last_visit,
          COALESCE(SUM(e.points), 0) AS points,
-         COUNT(CASE WHEN e.kind IN ('booking', 'deposit_paid') THEN 1 END) % 11 AS stamps
+         (COUNT(CASE WHEN e.kind IN ('booking', 'deposit_paid') THEN 1 END)
+          - COUNT(CASE WHEN e.kind = 'adjustment' AND e.walkin_id IS NOT NULL THEN 1 END)) % 11 AS stamps
   FROM customers c LEFT JOIN loyalty_events e ON e.phone = c.phone`;
 
 async function managerLoyaltyCsv(env) {
@@ -1126,6 +1167,10 @@ async function stripeWebhook(req, env) {
       }
       return json({ received: true });
     }
+    if (meta.kind === 'gift_card') {
+      await issueGift(env, session, meta);
+      return json({ received: true });
+    }
     const refCode = session.client_reference_id;
     const row = refCode ? await env.DB.prepare('SELECT id FROM bookings WHERE ref_code = ?').bind(String(refCode)).first() : null;
     if (row) await markPaid(env, row.id);
@@ -1134,6 +1179,10 @@ async function stripeWebhook(req, env) {
 
   // checkout.session.expired: the client never paid, so free the chair. Only bookings this worker created the
   // session for (matched by session id) and that are still unpaid; payment-link bookings are left alone.
+  if (meta.kind === 'gift_card') {
+    await env.DB.prepare(`UPDATE gift_cards SET status = 'expired' WHERE id = ? AND status = 'pending'`).bind(String(meta.gift_id || '')).run();
+    return json({ received: true });
+  }
   if (session.id && meta.kind !== 'wallet_topup') {
     await env.DB.prepare(
       `UPDATE bookings SET status = 'Cancelled', updated_at = ?1
@@ -1141,6 +1190,422 @@ async function stripeWebhook(req, env) {
     ).bind(nowIso(), String(session.id)).run();
   }
   return json({ received: true });
+}
+
+// ---------- gift cards ----------
+const dollars = (cents) => (cents / 100).toFixed(2);
+const isGiftShort = (err) => /NOT NULL constraint failed: gift_ledger\.amount_cents/.test(String(err && err.message || err));
+const giftAmountsFor = (shop) => (shop && Array.isArray(shop.giftAmounts) && shop.giftAmounts.length ? shop.giftAmounts : DEFAULT_GIFT_AMOUNTS);
+const giftsOnSale = (shop, stripe) => !!(stripe.usable && shop && shop.giftEnabled === true);
+
+/** 16 code characters from the first 10 bytes given. */
+function giftCodeFromBytes(bytes) {
+  let bits = 0, value = 0, out = '';
+  for (const b of bytes.slice(0, 10)) {
+    value = (value << 8) | b; bits += 8;
+    while (bits >= 5) { bits -= 5; out += GIFT_ALPHABET[(value >>> bits) & 31]; }
+    value &= (1 << bits) - 1;
+  }
+  return out;
+}
+
+/** The code as typed (any case, spaces or dashes, O for 0, I or L for 1) -> 16 plain characters, or ''. */
+export function normalizeGiftCode(v) {
+  const c = String(v || '').toUpperCase().replace(/[^0-9A-Z]/g, '').replace(/O/g, '0').replace(/[IL]/g, '1');
+  return GIFT_CODE.test(c) ? c : '';
+}
+export const formatGiftCode = (c) => c.replace(/(.{4})(?=.)/g, '$1-');
+
+/** The code of a card, worked out from the buyer's secret token. Neither the token nor the code is ever stored. */
+async function giftCodeFor(token, id) {
+  const mac = await hmacHex(token, `gift-code:${id}`);
+  return giftCodeFromBytes(Uint8Array.from(mac.match(/../g).map((h) => parseInt(h, 16))));
+}
+
+const GIFT_SELECT = `SELECT g.*, (SELECT COALESCE(SUM(amount_cents), 0) FROM gift_ledger WHERE gift_id = g.id) AS balance_cents FROM gift_cards g`;
+// Balance of a card that can still be spent with this code, or NULL. Used inside the write itself, so a card that
+// was voided, claimed, replaced or spent a moment ago is refused by the database.
+const GIFT_LIVE_BALANCE = `(SELECT SUM(l.amount_cents) FROM gift_ledger l JOIN gift_cards g ON g.id = l.gift_id
+                             WHERE g.id = ?1 AND g.code_hash = ?2 AND g.status = 'active')`;
+
+/** Look a code up. Returns { gift, codeHash } or { response }. */
+async function findGift(env, rawCode) {
+  const code = normalizeGiftCode(rawCode);
+  if (!code) return { response: json({ error: 'A gift card code has 16 letters and numbers, like ABCD-EFGH-JKMN-PQRS' }, 400) };
+  const codeHash = await sha256Hex(code);
+  const gift = await env.DB.prepare(`${GIFT_SELECT} WHERE g.code_hash = ?`).bind(codeHash).first();
+  if (!gift || gift.status === 'void') return { response: json({ error: 'That gift card code was not found. Check it and try again.' }, 404) };
+  if (gift.status === 'claimed') return { response: json({ error: 'This gift card was already added to a VIP wallet. Pay from that wallet instead.' }, 409) };
+  const stripe = stripeKeyInfo(env);
+  if (gift.test_mode && stripe.usable && !stripe.testMode) {
+    return { response: json({ error: 'This is a test gift card, bought with a test card number. It has no real value.' }, 409) };
+  }
+  return { gift, codeHash };
+}
+
+async function giftCheckout(req, env) {
+  const limited = await rateLimit(env, `giftbuy:${clientKey(req)}`, GIFT_BUYS_PER_HOUR, 3600);
+  if (limited) return limited;
+  const stripe = stripeKeyInfo(env);
+  const { settings: shop } = await loadShopSettings(env);
+  if (!giftsOnSale(shop, stripe)) return json({ error: 'Gift cards are not on sale online at this shop yet' }, 503);
+  const body = await readBody(req);
+  const amount = Number(body && body.amount);
+  if (!giftAmountsFor(shop).includes(amount)) return json({ error: `Pick one of the gift card amounts: ${giftAmountsFor(shop).map((a) => `$${a}`).join(', ')}` }, 400);
+  let f;
+  try {
+    f = {
+      buyerName: text(body.buyerName, 'Your name', 60),
+      buyerEmail: text(body.buyerEmail, 'Your email', 120),
+      recipientName: text(body.recipientName, 'Their name', 60),
+      message: text(body.message, 'The message', 200)
+    };
+  } catch (err) {
+    if (err instanceof SettingsError) return json({ error: err.message }, 400);
+    throw err;
+  }
+  if (f.buyerEmail && !isEmail(f.buyerEmail)) return json({ error: 'That does not look like an email address' }, 400);
+
+  const id = `gift-${crypto.randomUUID()}`;
+  const token = randomToken();
+  await env.DB.prepare(
+    `INSERT INTO gift_cards (id, token_hash, amount_cents, status, test_mode, buyer_name, buyer_email, recipient_name, message, created_at)
+     VALUES (?1, ?2, ?3, 'pending', ?4, ?5, ?6, ?7, ?8, ?9)`
+  ).bind(id, await sha256Hex(token), amount * 100, stripe.testMode ? 1 : 0, f.buyerName, f.buyerEmail, f.recipientName, f.message, nowIso()).run();
+  const site = siteUrl(req, env);
+  const shopName = String(shop.shopName || 'the shop').slice(0, 60);
+  const session = await createCheckoutSession(env, {
+    amountCents: amount * 100,
+    name: `${shopName} gift card ($${amount})`,
+    description: 'Never expires, no fees. Your gift card code shows as soon as the payment goes through.',
+    submitMessage: GIFT_TERMS,
+    metadata: { kind: 'gift_card', gift_id: id },
+    sessionMetadata: { gift_token: token },
+    customerEmail: f.buyerEmail,
+    successUrl: `${site}/?tab=loyalty&gift=${token}`,
+    cancelUrl: `${site}/?tab=loyalty&gift=cancelled`,
+    idempotencyKey: id
+  });
+  if (!session) {
+    await env.DB.prepare(`DELETE FROM gift_cards WHERE id = ? AND status = 'pending'`).bind(id).run();
+    return json({ error: 'Could not start the online payment. Please try again.' }, 502);
+  }
+  await env.DB.prepare('UPDATE gift_cards SET stripe_session_id = ?1 WHERE id = ?2').bind(session.id, id).run();
+  return json({ checkoutUrl: session.url, token, testMode: stripe.testMode });
+}
+
+/** Stripe says a gift card is paid: give it its code and its money. Safe to repeat. */
+async function issueGift(env, session, meta) {
+  const cents = Math.round(Number(session.amount_total));
+  const token = String(meta.gift_token || '');
+  const gift = await env.DB.prepare('SELECT * FROM gift_cards WHERE id = ?').bind(String(meta.gift_id || '')).first();
+  if (!gift || !(cents > 0) || !['pending', 'expired'].includes(gift.status)) return;
+  if (!GIFT_TOKEN.test(token) || !timingSafeEqual(await sha256Hex(token), gift.token_hash)) {
+    console.error('Gift card payment does not match its order', gift.id);
+    return;
+  }
+  const code = await giftCodeFor(token, gift.id);
+  await env.DB.batch([
+    env.DB.prepare(`INSERT OR IGNORE INTO gift_ledger (gift_id, kind, amount_cents) VALUES (?1, 'issue', ?2)`).bind(gift.id, cents),
+    env.DB.prepare(
+      `UPDATE gift_cards SET status = 'active', code_hash = ?2, code_last4 = ?3, amount_cents = ?4, paid_at = ?5, stripe_session_id = ?6
+       WHERE id = ?1 AND status IN ('pending', 'expired')`
+    ).bind(gift.id, await sha256Hex(code), code.slice(-4), cents, nowIso(), String(session.id || ''))
+  ]);
+  if (gift.buyer_email) await sendGiftEmail(env, gift, code, cents);
+}
+
+/** The buyer gets the code by email too, in case they close the page. Only when email is set up (see sendEmail). */
+async function sendGiftEmail(env, gift, code, cents) {
+  const { settings } = await loadShopSettings(env);
+  const shopName = String((settings && settings.shopName) || 'Elite Cuts');
+  return sendEmail(env, {
+    to: gift.buyer_email,
+    subject: `Your $${dollars(cents)} ${shopName} gift card`,
+    text: [
+      `Hi ${gift.buyer_name || 'there'},`, '',
+      `Thanks for buying a $${dollars(cents)} gift card${gift.recipient_name ? ` for ${gift.recipient_name}` : ''}.`, '',
+      `Code: ${formatGiftCode(code)}`, '',
+      'Pass the code on to whoever it is for. They can show it at the shop, or add it to their VIP wallet in the app.',
+      GIFT_TERMS, '', shopName
+    ].join('\n')
+  });
+}
+
+/** The buyer's own page: waits for the payment, then shows the code. The token is the only key to it. */
+async function giftOrder(req, env) {
+  const limited = await rateLimit(env, `giftorder:${clientKey(req)}`, GIFT_ORDER_PER_HOUR, 3600);
+  if (limited) return limited;
+  const body = await readBody(req);
+  const token = String((body && body.token) || '');
+  const gift = GIFT_TOKEN.test(token)
+    ? await env.DB.prepare('SELECT * FROM gift_cards WHERE token_hash = ?').bind(await sha256Hex(token)).first() : null;
+  if (!gift) return json({ error: 'Gift card not found. If the shop replaced the code, use the new one they gave you.' }, 404);
+  const out = {
+    status: gift.status, amount: gift.amount_cents / 100, testMode: !!gift.test_mode,
+    recipientName: gift.recipient_name, buyerName: gift.buyer_name, message: gift.message, terms: GIFT_TERMS
+  };
+  if (gift.status === 'active') out.code = formatGiftCode(await giftCodeFor(token, gift.id));
+  return json(out);
+}
+
+async function giftBalance(req, env) {
+  const limited = await rateLimit(env, `gift:${clientKey(req)}`, GIFT_TRIES_PER_HOUR, 3600);
+  if (limited) return limited;
+  const body = await readBody(req);
+  const { gift, response } = await findGift(env, body && body.code);
+  if (response) return response;
+  return json({ balance: gift.balance_cents / 100, amount: gift.amount_cents / 100, testMode: !!gift.test_mode });
+}
+
+/** Move what is left on a gift card onto the VIP wallet of whoever holds the code. */
+async function giftClaim(req, env) {
+  const limited = await rateLimit(env, `gift:${clientKey(req)}`, GIFT_TRIES_PER_HOUR, 3600);
+  if (limited) return limited;
+  const { settings: shop } = await loadShopSettings(env);
+  if (shop && shop.walletEnabled === false) return json({ error: 'This shop does not use the VIP wallet. Show the code at the counter instead.' }, 400);
+  const body = await readBody(req);
+  // The code is checked before the PIN, so a made-up code can't open a wallet account.
+  const { gift, codeHash, response } = await findGift(env, body && body.code);
+  if (response) return response;
+  if (!(gift.balance_cents > 0)) return json({ error: 'This gift card has already been used up' }, 409);
+  const phone = normalizePhone(body.phone);
+  const pin = await checkWalletPin(env, phone, body.pin, { create: true, name: body.name });
+  if (pin.response) return pin.response;
+  const t = nowIso();
+  try {
+    await env.DB.batch([
+      env.DB.prepare(
+        `INSERT INTO wallet_ledger (gift_id, phone, kind, amount_cents, note)
+         VALUES (?1, ?3, 'topup', (SELECT CASE WHEN b > 0 THEN b END FROM (SELECT ${GIFT_LIVE_BALANCE} AS b)), 'Gift card')`
+      ).bind(gift.id, codeHash, phone),
+      env.DB.prepare(`INSERT INTO gift_ledger (gift_id, kind, amount_cents) VALUES (?1, 'claim', -${GIFT_LIVE_BALANCE})`).bind(gift.id, codeHash),
+      env.DB.prepare(`UPDATE gift_cards SET status = 'claimed', claimed_phone = ?2, claimed_at = ?3 WHERE id = ?1`).bind(gift.id, phone, t)
+    ]);
+  } catch (err) {
+    // Someone else claimed, spent or voided it between the lookup and the write.
+    if (isWalletShort(err) || isGiftShort(err) || /UNIQUE constraint failed/.test(String(err && err.message || err))) {
+      return json({ error: 'This gift card was just used. Nothing was added to your wallet.' }, 409);
+    }
+    throw err;
+  }
+  const row = await env.DB.prepare('SELECT amount_cents FROM wallet_ledger WHERE gift_id = ?').bind(gift.id).first();
+  return json({ added: row.amount_cents / 100, balance: (await walletBalanceCents(env, phone)) / 100 });
+}
+
+async function managerGifts(env) {
+  const { results } = await env.DB.prepare(
+    `${GIFT_SELECT} WHERE g.status IN ('active', 'claimed', 'void') ORDER BY g.paid_at DESC LIMIT 500`
+  ).all();
+  return json({ gifts: results.map((g) => ({
+    id: g.id, last4: g.code_last4, amount: g.amount_cents / 100,
+    balance: g.status === 'active' ? g.balance_cents / 100 : 0,
+    status: g.status, testMode: !!g.test_mode, buyerName: g.buyer_name, recipientName: g.recipient_name,
+    claimedPhone: g.claimed_phone || '', paidAt: g.paid_at
+  })) });
+}
+
+const GIFT_NOT_OPEN = 'That gift card is not open: it was already moved to a wallet, voided or never paid';
+
+/** Lost code: hand out a new one. The old code and the buyer's private link stop working. Free of charge, always. */
+async function managerGiftReplaceCode(env, id) {
+  const code = giftCodeFromBytes(crypto.getRandomValues(new Uint8Array(10)));
+  const r = await env.DB.prepare(`UPDATE gift_cards SET code_hash = ?2, code_last4 = ?3, token_hash = NULL WHERE id = ?1 AND status = 'active'`)
+    .bind(id, await sha256Hex(code), code.slice(-4)).run();
+  if (!r.meta || !r.meta.changes) return json({ error: GIFT_NOT_OPEN }, 409);
+  return json({ code: formatGiftCode(code) });
+}
+
+/** Refunded or disputed in Stripe: take what is left off the card so it can't be spent as well. */
+async function managerGiftVoid(env, id) {
+  const gift = await env.DB.prepare(`${GIFT_SELECT} WHERE g.id = ?`).bind(id).first();
+  if (!gift || gift.status !== 'active') return json({ error: GIFT_NOT_OPEN }, 409);
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT OR IGNORE INTO gift_ledger (gift_id, kind, amount_cents)
+       SELECT gift_id, 'void', -SUM(amount_cents) FROM gift_ledger
+       WHERE gift_id = ?1 AND EXISTS (SELECT 1 FROM gift_cards WHERE id = ?1 AND status = 'active')
+       GROUP BY gift_id HAVING SUM(amount_cents) > 0`
+    ).bind(id),
+    env.DB.prepare(`UPDATE gift_cards SET status = 'void' WHERE id = ?1 AND status = 'active'`).bind(id)
+  ]);
+  const after = await env.DB.prepare('SELECT status FROM gift_cards WHERE id = ?').bind(id).first();
+  if (after.status !== 'void') return json({ error: GIFT_NOT_OPEN }, 409);
+  const v = await env.DB.prepare(`SELECT -amount_cents AS c FROM gift_ledger WHERE gift_id = ? AND kind = 'void'`).bind(id).first();
+  return json({ ok: true, removed: v ? v.c / 100 : 0 });
+}
+
+// ---------- walk-ins: charge credit and give a stamp with no booking ----------
+const rowToWalkin = (r) => ({
+  id: r.id, phone: r.phone || '', clientName: r.client_name, items: r.items,
+  total: r.total_cents / 100, credit: r.credit_cents / 100, due: (r.total_cents - r.credit_cents) / 100,
+  source: r.credit_source, giftLast4: r.gift_last4 || '', stamped: !!r.stamped, createdAt: r.created_at, undone: !!r.undone_at
+});
+const WALKIN_SELECT = `SELECT w.*, g.code_last4 AS gift_last4 FROM walkins w LEFT JOIN gift_cards g ON g.id = w.gift_id`;
+
+async function customerCard(env, phone) {
+  const rec = await env.DB.prepare(`${LOYALTY_SQL} WHERE c.phone = ? GROUP BY c.phone`).bind(phone).first();
+  const wallet = await env.DB.prepare('SELECT name, pin_hash IS NOT NULL AS has_pin FROM wallet_accounts WHERE phone = ?').bind(phone).first();
+  return {
+    phone, known: !!(rec || wallet), name: (rec && rec.name) || (wallet && wallet.name) || '',
+    points: rec ? rec.points : 0, stamps: rec ? rec.stamps : 0,
+    hasWallet: !!wallet, hasPin: !!(wallet && wallet.has_pin), walletBalance: wallet ? (await walletBalanceCents(env, phone)) / 100 : 0
+  };
+}
+
+/** What staff see before they charge. Codes and phones come in the body, so they don't end up in URLs or logs. */
+async function managerWalkinLookup(req, env) {
+  const body = await readBody(req);
+  if (body && body.giftCode) {
+    const { gift, response } = await findGift(env, body.giftCode);
+    if (response) return response;
+    return json({ gift: { last4: gift.code_last4, amount: gift.amount_cents / 100, balance: gift.balance_cents / 100, recipientName: gift.recipient_name, testMode: !!gift.test_mode } });
+  }
+  const phone = normalizePhone(body && body.phone);
+  if (phone.length < 7 || phone.length > 15) return json({ error: 'Enter the phone number with its area code' }, 400);
+  return json({ customer: await customerCard(env, phone) });
+}
+
+async function managerWalkins(url, env) {
+  const since = url.searchParams.get('since');
+  const from = since && !Number.isNaN(Date.parse(since)) ? new Date(since).toISOString() : new Date(Date.now() - 86400000).toISOString();
+  const { results } = await env.DB.prepare(`${WALKIN_SELECT} WHERE w.created_at >= ? ORDER BY w.created_at DESC LIMIT 200`).bind(from).all();
+  return json({ walkins: results.map(rowToWalkin) });
+}
+
+/** "45" / 45.5 -> cents, or null when it isn't a dollar amount from 0 to WALKIN_MAX with at most two decimals. */
+function toCents(v) {
+  const n = typeof v === 'string' && v.trim() !== '' ? Number(v) : v;
+  if (typeof n !== 'number' || !Number.isFinite(n) || n < 0 || n > WALKIN_MAX) return null;
+  const cents = Math.round(n * 100);
+  return Math.abs(cents - n * 100) < 1e-6 ? cents : null;
+}
+
+/**
+ * Record one counter sale: { requestId, total, credit, source: 'none'|'wallet'|'gift', phone, name, items, stamp,
+ * walletPin, giftCode, confirmRepeat }. `credit` is what comes off the wallet or gift card; the rest is paid at the till.
+ * Charge, stamp and sale are one transaction. The same requestId again returns the sale already recorded.
+ */
+async function managerCreateWalkin(req, env) {
+  const body = await readBody(req);
+  const requestId = String((body && body.requestId) || '');
+  if (!/^[A-Za-z0-9-]{16,64}$/.test(requestId)) return json({ error: 'requestId is required' }, 400);
+  const already = () => env.DB.prepare(`${WALKIN_SELECT} WHERE w.request_id = ?`).bind(requestId).first();
+  const reply = async (row, status, extra = {}) =>
+    json({ walkin: rowToWalkin(row), customer: row.phone ? await customerCard(env, row.phone) : null, ...extra }, status);
+  const first = await already();
+  if (first) return reply(first, 200, { repeated: true });
+
+  const total = toCents(body.total), credit = toCents(body.credit ?? 0);
+  if (total === null || credit === null) return json({ error: `Amounts must be dollars and cents from $0 to $${WALKIN_MAX}` }, 400);
+  if (credit > total) return json({ error: "The credit can't be more than the total" }, 400);
+  const source = credit > 0 ? body.source : 'none';
+  if (credit > 0 && !['wallet', 'gift'].includes(source)) return json({ error: 'source must be wallet or gift' }, 400);
+  const stamp = body.stamp === true;
+  const phone = normalizePhone(body.phone);
+  if (phone ? (phone.length < 7 || phone.length > 15) : (stamp || source === 'wallet')) {
+    return json({ error: "Enter the client's phone number with its area code. Stamps and wallet credit are kept under it." }, 400);
+  }
+  if (!stamp && !credit) return json({ error: 'Nothing to record: charge credit, give a stamp, or both' }, 400);
+  let name, items;
+  try { name = text(body.name, 'Name', 60); items = text(body.items, 'Items', 300); } catch (err) {
+    if (err instanceof SettingsError) return json({ error: err.message }, 400);
+    throw err;
+  }
+
+  let gift = null;
+  if (source === 'gift') {
+    gift = await findGift(env, body.giftCode);
+    if (gift.response) return gift.response;
+    if (gift.gift.balance_cents < credit) return json({ error: `This gift card has $${dollars(gift.gift.balance_cents)} left` }, 402);
+  }
+  // Same client (or card) and same total a moment ago, under a different requestId: likely a retry after a reload.
+  if (body.confirmRepeat !== true) {
+    const since = new Date(Date.now() - WALKIN_REPEAT_MINUTES * 60000).toISOString();
+    const twin = await env.DB.prepare(
+      `SELECT created_at FROM walkins WHERE undone_at IS NULL AND created_at >= ?1 AND total_cents = ?2 AND (phone = ?3 OR gift_id = ?4) LIMIT 1`
+    ).bind(since, total, phone || null, gift ? gift.gift.id : null).first();
+    if (twin) return json({ error: `The same sale was recorded less than ${WALKIN_REPEAT_MINUTES} minutes ago`, possibleRepeat: true }, 409);
+  }
+  if (source === 'wallet') {
+    // The client's own PIN, as for a booking: a phone number alone must never spend someone's credit.
+    const pin = await checkWalletPin(env, phone, body.walletPin, { mustExist: true });
+    if (pin.response) return pin.response;
+  }
+
+  const id = `walkin-${crypto.randomUUID()}`;
+  const t = nowIso();
+  const stmts = [];
+  if (phone) {
+    // A returning client keeps the name on file unless staff typed one.
+    stmts.push(env.DB.prepare(
+      `INSERT INTO customers (phone, name, phone_raw, last_visit) VALUES (?1, ?2, ?3, ?4)
+       ON CONFLICT(phone) DO UPDATE SET name = CASE WHEN ?2 <> '' THEN ?2 ELSE name END,
+         last_visit = MAX(COALESCE(last_visit, ''), excluded.last_visit), updated_at = ?5`
+    ).bind(phone, name, String(body.phone).trim().slice(0, 40), today(), t));
+  }
+  stmts.push(env.DB.prepare(
+    `INSERT INTO walkins (id, request_id, phone, client_name, items, total_cents, credit_cents, credit_source, gift_id, stamped, created_at)
+     VALUES (?1, ?2, ?3, COALESCE(NULLIF(?4, ''), (SELECT name FROM customers WHERE phone = ?3), ''), ?5, ?6, ?7, ?8, ?9, ?10, ?11)`
+  ).bind(id, requestId, phone || null, name, items, total, credit, source, gift ? gift.gift.id : null, stamp ? 1 : 0, t));
+  if (source === 'wallet') {
+    stmts.push(env.DB.prepare(
+      `INSERT INTO wallet_ledger (phone, kind, amount_cents, walkin_id, note)
+       VALUES (?1, 'spend', CASE WHEN (SELECT COALESCE(SUM(amount_cents), 0) FROM wallet_ledger WHERE phone = ?1) >= ?2
+                                 THEN -?2 ELSE NULL END, ?3, 'Walk-in')`
+    ).bind(phone, credit, id));
+  } else if (source === 'gift') {
+    stmts.push(env.DB.prepare(
+      `INSERT INTO gift_ledger (gift_id, kind, amount_cents, walkin_id)
+       VALUES (?1, 'spend', CASE WHEN ${GIFT_LIVE_BALANCE} >= ?3 THEN -?3 ELSE NULL END, ?4)`
+    ).bind(gift.gift.id, gift.codeHash, credit, id));
+  }
+  if (stamp) {
+    stmts.push(env.DB.prepare(`INSERT INTO loyalty_events (phone, kind, points, walkin_id) VALUES (?1, 'booking', ?2, ?3)`).bind(phone, BOOKING_POINTS, id));
+  }
+  try {
+    await env.DB.batch(stmts);
+  } catch (err) {
+    if (/UNIQUE constraint failed: walkins\.request_id/.test(String(err && err.message || err))) {
+      return reply(await already(), 200, { repeated: true });   // two taps landed together: one sale
+    }
+    if (isWalletShort(err)) return json({ error: `This wallet has $${dollars(await walletBalanceCents(env, phone))}` }, 402);
+    if (isGiftShort(err)) return json({ error: 'This gift card was just used. Look it up again.' }, 409);
+    throw err;
+  }
+  return reply(await already(), 201);
+}
+
+/** Take a counter sale back: the credit returns to where it came from and the stamp comes off. Once per sale. */
+async function managerUndoWalkin(env, id) {
+  const open = `EXISTS (SELECT 1 FROM walkins WHERE id = ?1 AND undone_at IS NULL)`;
+  const load = () => env.DB.prepare(`${WALKIN_SELECT} WHERE w.id = ?`).bind(id).first();
+  if (!(await load())) return json({ error: 'Walk-in not found' }, 404);
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT OR IGNORE INTO wallet_ledger (phone, kind, amount_cents, walkin_id, note)
+       SELECT phone, 'refund', -amount_cents, walkin_id, 'Walk-in undone' FROM wallet_ledger WHERE walkin_id = ?1 AND kind = 'spend' AND ${open}`
+    ).bind(id),
+    // A gift card that has since been moved to a wallet can't be spent any more, so its money follows it there.
+    env.DB.prepare(
+      `INSERT OR IGNORE INTO wallet_ledger (phone, kind, amount_cents, walkin_id, note)
+       SELECT g.claimed_phone, 'refund', -l.amount_cents, l.walkin_id, 'Walk-in undone'
+       FROM gift_ledger l JOIN gift_cards g ON g.id = l.gift_id
+       WHERE l.walkin_id = ?1 AND l.kind = 'spend' AND g.status = 'claimed' AND ${open}`
+    ).bind(id),
+    env.DB.prepare(
+      `INSERT OR IGNORE INTO gift_ledger (gift_id, kind, amount_cents, walkin_id)
+       SELECT l.gift_id, 'refund', -l.amount_cents, l.walkin_id FROM gift_ledger l JOIN gift_cards g ON g.id = l.gift_id
+       WHERE l.walkin_id = ?1 AND l.kind = 'spend' AND g.status <> 'claimed' AND ${open}`
+    ).bind(id),
+    env.DB.prepare(
+      `INSERT OR IGNORE INTO loyalty_events (phone, kind, points, walkin_id)
+       SELECT phone, 'adjustment', -points, walkin_id FROM loyalty_events WHERE walkin_id = ?1 AND kind = 'booking' AND ${open}`
+    ).bind(id),
+    env.DB.prepare('UPDATE walkins SET undone_at = ?2 WHERE id = ?1 AND undone_at IS NULL').bind(id, nowIso())
+  ]);
+  const row = await load();
+  return json({ walkin: rowToWalkin(row), customer: row.phone ? await customerCard(env, row.phone) : null });
 }
 
 // ---------- client reviews ----------
@@ -1260,6 +1725,17 @@ const routes = [
   ['GET', /^\/api\/manager\/wallets$/, (req, env) => managerWallets(env), true],
   ['POST', /^\/api\/manager\/wallets\/([^/]+)\/adjust$/, (req, env, url, m) => managerWalletAdjust(req, env, decodeURIComponent(m[1])), true],
   ['POST', /^\/api\/manager\/wallets\/([^/]+)\/reset-pin$/, (req, env, url, m) => managerWalletResetPin(env, decodeURIComponent(m[1])), true],
+  ['POST', /^\/api\/gifts\/checkout$/, (req, env) => giftCheckout(req, env)],
+  ['POST', /^\/api\/gifts\/order$/, (req, env) => giftOrder(req, env)],
+  ['POST', /^\/api\/gifts\/balance$/, (req, env) => giftBalance(req, env)],
+  ['POST', /^\/api\/gifts\/claim$/, (req, env) => giftClaim(req, env)],
+  ['GET', /^\/api\/manager\/gifts$/, (req, env) => managerGifts(env), true],
+  ['POST', /^\/api\/manager\/gifts\/([^/]+)\/replace-code$/, (req, env, url, m) => managerGiftReplaceCode(env, decodeURIComponent(m[1])), true],
+  ['POST', /^\/api\/manager\/gifts\/([^/]+)\/void$/, (req, env, url, m) => managerGiftVoid(env, decodeURIComponent(m[1])), true],
+  ['POST', /^\/api\/manager\/walkins\/lookup$/, (req, env) => managerWalkinLookup(req, env), true],
+  ['GET', /^\/api\/manager\/walkins$/, (req, env, url) => managerWalkins(url, env), true],
+  ['POST', /^\/api\/manager\/walkins$/, (req, env) => managerCreateWalkin(req, env), true],
+  ['POST', /^\/api\/manager\/walkins\/([^/]+)\/undo$/, (req, env, url, m) => managerUndoWalkin(env, decodeURIComponent(m[1])), true],
   ['POST', /^\/api\/reviews$/, (req, env) => createReview(req, env)],
   ['GET', /^\/api\/manager\/reviews$/, (req, env) => managerReviews(env), true],
   ['POST', /^\/api\/manager\/reviews$/, (req, env) => managerAddReview(req, env), true],

@@ -68,6 +68,13 @@
         </div>
       </div>
 
+      <!-- GIFT CARDS: shown only when the shop sells them online -->
+      <button type="button" id="homeGiftBtn" onclick="openGiftCards()" class="hidden w-full glass-card rounded-2xl p-3.5 border border-accent/40 flex items-center gap-3 text-left">
+        <span class="w-9 h-9 rounded-xl gold-gradient text-[#1a1a2e] flex items-center justify-center shrink-0"><i class="fa-solid fa-gift"></i></span>
+        <span class="flex-1"><span class="block text-sm font-bold text-white">Give a gift card</span><span class="block text-[11px] text-gray-400">Buy it here, send the code in seconds</span></span>
+        <i class="fa-solid fa-chevron-right text-xs text-accent"></i>
+      </button>
+
       <!-- NEXT OPEN CHAIR (earliest free slot across all barbers, next 7 days) -->
       <div id="nextChairCard" role="region" class="hidden glass-card rounded-2xl p-4 border border-accent/40" aria-labelledby="nextChairHeading">
         <div class="flex items-center justify-between">
@@ -403,6 +410,42 @@
         <div id="walletHistoryList" class="space-y-1.5 text-[11px] text-gray-400"></div>
       </div>
 
+      <!-- GOT A GIFT CARD? (js/gifts.js) -->
+      <div id="giftUseCard" class="hidden glass-card rounded-2xl p-4 space-y-3">
+        <h4 class="text-xs font-bold uppercase tracking-wider text-white"><i class="fa-solid fa-gift text-accent mr-1"></i> Got a Gift Card?</h4>
+        <div class="flex gap-2">
+          <input type="text" id="giftCodeInput" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="24" placeholder="XXXX-XXXX-XXXX-XXXX" aria-label="Gift card code" class="flex-1 min-w-0 uppercase rounded-xl bg-secondary border border-white/15 px-3.5 py-2 text-sm text-white focus:outline-none focus:border-accent" />
+          <button onclick="checkGiftBalance()" class="px-3 py-2 rounded-xl bg-white/10 text-white font-bold text-xs">Balance</button>
+        </div>
+        <div id="giftClaimFields" class="space-y-2">
+          <p class="text-[11px] text-gray-400">Add it to your VIP wallet, or just show the code at the shop. New to the wallet? The PIN you type here becomes yours.</p>
+          <div class="grid grid-cols-2 gap-2">
+            <input type="tel" id="giftClaimPhone" placeholder="Your phone" aria-label="Your phone number" class="min-w-0 rounded-xl bg-secondary border border-white/15 px-3.5 py-2 text-sm text-white focus:outline-none focus:border-accent" />
+            <input type="password" inputmode="numeric" autocomplete="off" maxlength="6" id="giftClaimPin" placeholder="Wallet PIN" aria-label="Wallet PIN, 4 to 6 digits" class="min-w-0 rounded-xl bg-secondary border border-white/15 px-3.5 py-2 text-sm text-white focus:outline-none focus:border-accent" />
+          </div>
+        </div>
+        <button id="giftClaimBtn" onclick="claimGiftCard()" class="w-full py-2.5 rounded-xl gold-gradient text-[#1a1a2e] font-bold text-xs disabled:opacity-50">Add to My Wallet</button>
+        <p id="giftUseResult" role="status" class="text-xs"></p>
+      </div>
+
+      <!-- BUY A GIFT CARD (js/gifts.js) -->
+      <div id="giftBuyCard" class="hidden glass-card rounded-2xl p-4 space-y-3 scroll-mt-20">
+        <h4 class="text-xs font-bold uppercase tracking-wider text-white"><i class="fa-solid fa-gift text-accent mr-1"></i> Give a Gift Card</h4>
+        <div id="giftAmountButtons" class="grid grid-cols-3 gap-2"></div>
+        <div class="grid grid-cols-2 gap-2">
+          <input type="text" id="giftTo" maxlength="60" placeholder="To (optional)" aria-label="Who it is for" class="min-w-0 rounded-xl bg-secondary border border-white/15 px-3.5 py-2 text-sm text-white focus:outline-none focus:border-accent" />
+          <input type="text" id="giftFrom" maxlength="60" placeholder="From (optional)" aria-label="Your name" class="min-w-0 rounded-xl bg-secondary border border-white/15 px-3.5 py-2 text-sm text-white focus:outline-none focus:border-accent" />
+        </div>
+        <input type="text" id="giftMessage" maxlength="200" placeholder="Message (optional)" aria-label="Message" class="w-full rounded-xl bg-secondary border border-white/15 px-3.5 py-2 text-sm text-white focus:outline-none focus:border-accent" />
+        <input type="email" id="giftEmail" maxlength="120" placeholder="Your email (optional)" aria-label="Your email" class="w-full rounded-xl bg-secondary border border-white/15 px-3.5 py-2 text-sm text-white focus:outline-none focus:border-accent" />
+        <p class="text-[11px] text-gray-400">You get a code to pass on. They can use it at the shop or add it to their own wallet.</p>
+        <p id="giftTerms" class="text-[11px] text-amber-200 bg-amber-500/10 border border-amber-400/30 rounded-lg px-2.5 py-1.5"></p>
+        <p id="giftTestNote" class="hidden text-[10px] text-amber-300 bg-amber-500/10 border border-amber-400/30 rounded-lg px-2.5 py-1.5">
+          Test mode: no real money moves. Pay with card 4242 4242 4242 4242, any future date, any CVC and ZIP.
+        </p>
+        <button id="giftBuyBtn" onclick="buyGiftCard()" class="w-full py-2.5 rounded-xl gold-gradient text-[#1a1a2e] font-bold text-sm disabled:opacity-50"><i class="fa-solid fa-lock mr-1"></i> <span id="giftBuyBtnText">Buy Gift Card</span></button>
+      </div>
+
       <div class="glass-card rounded-2xl p-4 space-y-3">
         <div class="flex justify-between items-center">
           <h4 class="text-xs font-bold uppercase tracking-wider text-white">Digital 10-Cut Stamp Card</h4>
@@ -477,9 +520,12 @@
 
       <div id="adminContent" class="hidden space-y-4">
         <!-- TABS: one section at a time, so a busy day isn't one long scroll -->
-        <div role="tablist" aria-label="Manager sections" class="sticky -top-5 z-10 -mx-5 px-3 py-2 bg-[#16213e] border-b border-white/10 grid grid-cols-4 gap-1">
+        <div role="tablist" aria-label="Manager sections" class="sticky -top-5 z-10 -mx-5 px-2 py-2 bg-[#16213e] border-b border-white/10 grid grid-cols-5 gap-0.5">
           <button type="button" role="tab" id="adminTabBtn-appointments" aria-controls="adminPanel-appointments" aria-selected="true" onclick="switchAdminTab('appointments')" class="admin-tab flex flex-col items-center gap-0.5 rounded-lg py-1.5 text-[10px] font-semibold leading-tight">
             <i class="fa-solid fa-calendar-days text-sm"></i><span>Appointments</span>
+          </button>
+          <button type="button" role="tab" id="adminTabBtn-walkin" aria-controls="adminPanel-walkin" aria-selected="false" onclick="switchAdminTab('walkin')" class="admin-tab flex flex-col items-center gap-0.5 rounded-lg py-1.5 text-[10px] font-semibold leading-tight">
+            <i class="fa-solid fa-cash-register text-sm"></i><span>Walk-In</span>
           </button>
           <button type="button" role="tab" id="adminTabBtn-barbers" aria-controls="adminPanel-barbers" aria-selected="false" onclick="switchAdminTab('barbers')" class="admin-tab flex flex-col items-center gap-0.5 rounded-lg py-1.5 text-[10px] font-semibold leading-tight">
             <i class="fa-solid fa-user-tie text-sm"></i><span>Barber Roster</span>
@@ -524,7 +570,61 @@
           </div>
         </div>
 
-        <!-- ===== TAB 2: BARBER ROSTER (folders & roster) ===== -->
+        <!-- ===== TAB 2: WALK-IN (charge wallet or gift card credit, give a stamp, no booking; js/walkin.js) ===== -->
+        <div id="adminPanel-walkin" role="tabpanel" aria-labelledby="adminTabBtn-walkin" class="admin-panel hidden space-y-4">
+          <p id="walkinDemoNote" class="text-[11px] text-gray-400">Walk-in checkout works once the app is connected to the booking server (live mode).</p>
+          <div id="walkinLive" class="hidden space-y-4">
+            <p id="walkinDone" role="status" class="hidden text-xs font-semibold text-emerald-300 bg-emerald-500/10 border border-emerald-400/30 rounded-lg px-3 py-2"></p>
+            <div class="space-y-2">
+              <h4 class="text-xs font-bold uppercase tracking-wider text-accent">1. Client</h4>
+              <div class="flex gap-2">
+                <input type="tel" id="walkinPhone" oninput="walkinPhoneChanged()" placeholder="Phone number" aria-label="Client phone number" class="flex-1 min-w-0 rounded-lg bg-primary border border-white/15 px-3 py-2 text-xs text-white" />
+                <button onclick="lookupWalkinClient()" class="px-4 py-2 rounded-lg bg-white/10 text-white font-bold text-xs">Look Up</button>
+              </div>
+              <input type="text" id="walkinName" maxlength="60" placeholder="Name" aria-label="Client name" class="w-full rounded-lg bg-primary border border-white/15 px-3 py-2 text-xs text-white" />
+              <div id="walkinClient" role="status" class="text-[11px] text-gray-300 space-y-1"></div>
+            </div>
+            <div class="space-y-2">
+              <h4 class="text-xs font-bold uppercase tracking-wider text-accent">2. What they had</h4>
+              <div id="walkinServices" class="grid grid-cols-2 gap-1.5"></div>
+              <label class="flex items-center gap-2 text-xs text-gray-300">Total $
+                <input type="number" inputmode="decimal" min="0" max="2000" step="0.01" id="walkinTotal" oninput="drawWalkinPay()" placeholder="0.00" class="flex-1 min-w-0 rounded-lg bg-primary border border-white/15 px-3 py-2 text-xs text-white" /></label>
+            </div>
+            <div class="space-y-2">
+              <h4 class="text-xs font-bold uppercase tracking-wider text-accent">3. Pay with</h4>
+              <div class="grid grid-cols-3 gap-1.5">
+                <button type="button" id="walkinSource-none" onclick="pickWalkinSource('none')">Cash / Card</button>
+                <button type="button" id="walkinSource-wallet" onclick="pickWalkinSource('wallet')">VIP Wallet</button>
+                <button type="button" id="walkinSource-gift" onclick="pickWalkinSource('gift')">Gift Card</button>
+              </div>
+              <div id="walkinWalletBox" class="hidden space-y-1.5">
+                <p id="walkinWalletInfo" class="text-[11px] text-gray-300"></p>
+                <input type="password" inputmode="numeric" autocomplete="off" maxlength="6" id="walkinPin" placeholder="Client's wallet PIN" aria-label="Client's wallet PIN" class="w-full rounded-lg bg-primary border border-white/15 px-3 py-2 text-xs text-white" />
+              </div>
+              <div id="walkinGiftBox" class="hidden space-y-1.5">
+                <div class="flex gap-2">
+                  <input type="text" id="walkinGiftCode" oninput="walkinGiftChanged()" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="24" placeholder="XXXX-XXXX-XXXX-XXXX" aria-label="Gift card code" class="flex-1 min-w-0 uppercase rounded-lg bg-primary border border-white/15 px-3 py-2 text-xs text-white" />
+                  <button onclick="lookupWalkinGift()" class="px-4 py-2 rounded-lg bg-white/10 text-white font-bold text-xs">Check</button>
+                </div>
+                <p id="walkinGiftInfo" role="status" class="text-[11px]"></p>
+              </div>
+              <label class="flex items-center gap-2 text-xs text-gray-200"><input type="checkbox" id="walkinStamp" checked onchange="drawWalkinPay()" class="accent-[#d4af37]" /> Give a loyalty stamp (+100 pts)</label>
+            </div>
+            <div class="space-y-2">
+              <p id="walkinSummary" class="text-xs font-semibold text-white"></p>
+              <div class="flex gap-2">
+                <button id="walkinSubmit" onclick="submitWalkin()" class="flex-1 py-2.5 rounded-xl gold-gradient text-[#1a1a2e] font-bold text-sm disabled:opacity-50"><span id="walkinSubmitText">Give Stamp</span></button>
+                <button onclick="resetWalkin()" class="px-4 py-2.5 rounded-xl bg-white/10 text-gray-200 text-xs font-semibold">Clear</button>
+              </div>
+            </div>
+            <div class="space-y-2 border-t border-white/10 pt-4">
+              <h4 class="text-xs font-bold uppercase tracking-wider text-accent">Today's Walk-Ins (<span id="walkinCount">0</span>)</h4>
+              <div id="walkinList" class="space-y-1.5 max-h-80 overflow-y-auto pr-1"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ===== TAB 3: BARBER ROSTER (folders & roster) ===== -->
         <div id="adminPanel-barbers" role="tabpanel" aria-labelledby="adminTabBtn-barbers" class="admin-panel hidden space-y-3">
           <div class="flex justify-between items-center">
             <h4 class="text-xs font-bold uppercase tracking-wider text-accent">Barber Folder &amp; Roster (<span id="adminBarberCount">0</span>)</h4>
@@ -548,7 +648,7 @@
           </div>
         </div>
 
-        <!-- ===== TAB 3: CUSTOMER VIP INFORMATION (wallet credit + loyalty spreadsheet) ===== -->
+        <!-- ===== TAB 4: CUSTOMER VIP INFORMATION (wallet credit, gift cards sold, loyalty spreadsheet) ===== -->
         <div id="adminPanel-vip" role="tabpanel" aria-labelledby="adminTabBtn-vip" class="admin-panel hidden space-y-5">
           <div id="adminWalletsSection" class="hidden space-y-2">
             <div class="flex justify-between items-center">
@@ -557,6 +657,11 @@
             </div>
             <p class="text-[11px] text-gray-300">Client store credit (non-refundable, good for cuts and products only). Card deposits and prepayments are refunded from your Stripe dashboard; wallet bookings go back on the wallet when you cancel them, and the client gets an email if they gave one.</p>
             <div id="adminWalletsList" class="space-y-1.5 max-h-80 overflow-y-auto pr-1"></div>
+          </div>
+          <div id="adminGiftsSection" class="hidden space-y-2 border-t border-white/10 pt-4">
+            <h4 class="text-xs font-bold uppercase tracking-wider text-accent">Gift Cards Sold (<span id="adminGiftCount">0</span>)</h4>
+            <p class="text-[11px] text-gray-300">Lost code? Give the card a new one, free of charge. Refunded a buyer in Stripe? Void the card here too, or it can still be spent.</p>
+            <div id="adminGiftsList" class="space-y-1.5 max-h-80 overflow-y-auto pr-1"></div>
           </div>
           <p id="adminWalletsDemoNote" class="text-[11px] text-gray-400">VIP wallet credit shows here once the app is connected to the booking server (live mode).</p>
 
@@ -575,7 +680,7 @@
           </div>
         </div>
 
-        <!-- ===== TAB 4: ADMIN (application settings, client reviews, import/export) ===== -->
+        <!-- ===== TAB 5: ADMIN (application settings, client reviews, import/export) ===== -->
         <div id="adminPanel-admin" role="tabpanel" aria-labelledby="adminTabBtn-admin" class="admin-panel hidden space-y-5">
           <div class="space-y-3">
             <h4 class="text-xs font-bold uppercase tracking-wider text-accent">Application Settings</h4>
@@ -613,10 +718,15 @@
                   <label for="cfgWalletTopUps" class="block text-[11px] text-gray-400 mb-1">Wallet Top-Ups ($, comma list)</label>
                   <input type="text" id="cfgWalletTopUps" placeholder="25, 50, 100" class="w-full rounded-lg bg-primary border border-white/15 px-3 py-1.5 text-xs text-white" />
                 </div>
+                <div class="col-span-2">
+                  <label for="cfgGiftAmounts" class="block text-[11px] text-gray-400 mb-1">Gift Card Amounts ($5 to $500, comma list)</label>
+                  <input type="text" id="cfgGiftAmounts" placeholder="25, 50, 100" class="w-full rounded-lg bg-primary border border-white/15 px-3 py-1.5 text-xs text-white" />
+                </div>
               </div>
               <label class="flex items-center gap-2 text-[11px] text-gray-300"><input type="checkbox" id="cfgDepositEnabled" class="accent-[#d4af37]" /> Deposits</label>
               <label class="flex items-center gap-2 text-[11px] text-gray-300"><input type="checkbox" id="cfgPrepayEnabled" class="accent-[#d4af37]" /> Prepay in full (card)</label>
               <label class="flex items-center gap-2 text-[11px] text-gray-300"><input type="checkbox" id="cfgWalletEnabled" class="accent-[#d4af37]" /> VIP wallet credit</label>
+              <label class="flex items-center gap-2 text-[11px] text-gray-300"><input type="checkbox" id="cfgGiftEnabled" class="accent-[#d4af37]" /> Sell gift cards online</label>
               <label class="flex items-center gap-2 text-[11px] text-gray-300"><input type="checkbox" id="cfgRequireDeposit" class="accent-[#d4af37]" /> Require payment when booking (hide Pay at Chair)</label>
             </div>
             <div>
@@ -677,6 +787,38 @@
   </div>
 
 
+
+  <!-- GIFT CARD RESULT: the buyer lands here from Stripe; waits for the payment, then shows the code (js/gifts.js) -->
+  <div id="giftResultSheet" class="fixed inset-0 z-[55] hidden bg-black/80 flex items-center justify-center p-5" role="dialog" aria-modal="true" aria-labelledby="giftResultHeading">
+    <div class="glass-card w-full max-w-sm rounded-2xl p-5 border border-accent/50 shadow-2xl text-center space-y-4 max-h-[92vh] overflow-y-auto" style="background:#16213e">
+      <h3 id="giftResultHeading" class="font-brand text-lg font-bold text-white">Your Gift Card</h3>
+      <div id="giftResultWait" class="space-y-3 py-4">
+        <i class="fa-solid fa-spinner fa-spin text-2xl text-accent"></i>
+        <p class="text-sm text-gray-200">Confirming your payment. Your code shows here in a moment.</p>
+      </div>
+      <div id="giftResultProblem" class="hidden space-y-4">
+        <p id="giftResultProblemText" class="text-sm text-gray-200"></p>
+        <button onclick="closeGiftResult()" class="w-full py-2.5 rounded-xl bg-white/10 text-white font-bold text-sm">Close</button>
+      </div>
+      <div id="giftResultReady" class="hidden space-y-4">
+        <div class="rounded-2xl p-5 gold-gradient text-[#1a1a2e] space-y-1">
+          <div id="giftResultShop" class="text-[10px] font-extrabold uppercase tracking-widest"></div>
+          <div id="giftResultAmount" class="text-3xl font-extrabold"></div>
+          <div id="giftResultTo" class="text-sm font-bold break-words"></div>
+          <div id="giftResultMessage" class="text-xs break-words"></div>
+          <div id="giftResultFrom" class="text-xs font-semibold break-words"></div>
+          <div id="giftResultCode" class="mt-2 bg-black/15 rounded-lg py-2 text-base font-extrabold tracking-wider whitespace-nowrap select-all"></div>
+        </div>
+        <p id="giftResultTest" class="hidden text-[11px] text-amber-300">Test card: no real money was paid.</p>
+        <div class="grid grid-cols-2 gap-2">
+          <button onclick="shareGift()" class="py-2.5 rounded-xl gold-gradient text-[#1a1a2e] font-bold text-sm"><i class="fa-solid fa-share-nodes mr-1"></i> Share</button>
+          <button onclick="copyGiftCode()" class="py-2.5 rounded-xl bg-white/10 text-white font-bold text-sm">Copy Code</button>
+        </div>
+        <p id="giftResultTerms" class="text-[11px] text-gray-400"></p>
+        <button onclick="closeGiftResult({ done: true })" class="text-xs text-gray-300 underline">Done, I saved the code</button>
+      </div>
+    </div>
+  </div>
 
   <!-- INSTALL HELP SHEET: step-by-step for browsers without a one-tap install prompt (iPhone Safari, Firefox, in-app browsers) -->
   <div id="installHelpSheet" class="fixed inset-0 z-[60] hidden" role="dialog" aria-modal="true" aria-labelledby="installHelpTitle">

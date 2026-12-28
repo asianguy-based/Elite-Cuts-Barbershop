@@ -73,16 +73,19 @@ export function renderWalletCard() {
   document.getElementById('walletTestNote').classList.toggle('hidden', !(canTopUp && paymentsInfo.testMode));
 }
 
-function walletCredentials() {
-  const phone = normalizePhone(document.getElementById('loyaltyLookupPhone').value.trim());
-  const pin = document.getElementById('walletPinInput').value.trim();
-  if (!phone) { alert('Enter your phone number above first.'); return null; }
-  if (!/^[0-9]{4,6}$/.test(pin)) { alert('Enter your 4-6 digit wallet PIN. Your first top-up sets it.'); return null; }
+export function walletCredentials({ phoneId = 'loyaltyLookupPhone', pinId = 'walletPinInput', pinHelp = 'Enter your 4-6 digit wallet PIN. Your first top-up sets it.' } = {}) {
+  const phone = normalizePhone(document.getElementById(phoneId).value.trim());
+  const pin = document.getElementById(pinId).value.trim();
+  if (!phone) { alert(phoneId === 'loyaltyLookupPhone' ? 'Enter your phone number above first.' : 'Enter your phone number first.'); return null; }
+  if (!/^[0-9]{4,6}$/.test(pin)) { alert(pinHelp); return null; }
   return { phone, pin };
 }
 
 const money = (n) => `$${Number(n).toFixed(2)}`;
 const KIND_LABEL = { topup: 'Top-up', spend: 'Booking', refund: 'Credit back (cancelled booking)', adjustment: 'Shop adjustment' };
+// These notes already say it all ("Top-up Gift card" and "Booking Walk-in" would be wrong).
+const OWN_LABEL = { 'Gift card': 'Gift card added', 'Walk-in': 'Walk-in visit', 'Walk-in undone': 'Credit back (walk-in undone)' };
+const historyLabel = (h) => OWN_LABEL[h.note] || `${KIND_LABEL[h.kind] || h.kind} ${h.note || ''}`;
 
 export async function loadWalletBalance() {
   const creds = walletCredentials();
@@ -97,7 +100,7 @@ export async function loadWalletBalance() {
   if (!res.ok) { alert((res.data && res.data.error) || `Server error ${res.status}`); return; }
   document.getElementById('walletBalanceDisplay').textContent = money(res.data.balance);
   document.getElementById('walletHistoryList').innerHTML = (res.data.history || []).map(h => `
-    <div class="flex justify-between"><span>${escapeHtml(KIND_LABEL[h.kind] || h.kind)} ${escapeHtml(h.note || '')}</span>
+    <div class="flex justify-between"><span>${escapeHtml(historyLabel(h))}</span>
       <span class="${h.amount < 0 ? 'text-rose-300' : 'text-emerald-300'} font-semibold">${h.amount < 0 ? '-' : '+'}${escapeHtml(money(Math.abs(h.amount)))}</span></div>
   `).join('');
 }
